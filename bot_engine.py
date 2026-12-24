@@ -373,6 +373,15 @@ class BotEngine:
         self.last_status = self.ledger.status(marks)
         return self.last_status
 
+    def reset_runtime_controls(self) -> None:
+        """Clear stale stop/pause flags from a previous process/run."""
+        self.ledger.set_control("stop_requested", "0")
+        self.ledger.set_control("paused", "0")
+
+    async def start(self, *, max_bars: int | None = None, interval_s: float = 0.0) -> dict[str, Any]:
+        self.reset_runtime_controls()
+        return await self.run(max_bars=max_bars, interval_s=interval_s)
+
     async def run(self, *, max_bars: int | None = None, interval_s: float = 0.0) -> dict[str, Any]:
         if not self._initialized:
             self.candles = await self.feed.warmup()

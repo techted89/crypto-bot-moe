@@ -134,6 +134,16 @@ def test_status_exposes_components_and_moe_agent(tmp_path):
     assert "data_feed" in rendered
 
 
+def test_start_clears_stale_stop_control(tmp_path):
+    stale = make_engine(tmp_path)
+    stale.request_stop()
+    assert asyncio.run(stale.run(max_bars=5))["bars_processed"] == 0
+    fresh = make_engine(tmp_path)
+    status = asyncio.run(fresh.start(max_bars=5))
+    assert status["bars_processed"] > 0
+    assert status["stop_requested"] is False
+
+
 def test_external_topup_from_another_connection_is_seen_by_the_running_engine(tmp_path):
     engine = make_engine(tmp_path, bars=300)
 

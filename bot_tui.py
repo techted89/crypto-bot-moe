@@ -187,6 +187,7 @@ def run_tui(
                 elif key == ord("x"):
                     if engine is None and engine_factory is not None:
                         engine = engine_factory()
+                        engine.reset_runtime_controls()
 
                         def _target() -> None:
                             asyncio.run(engine.run(max_bars=None, interval_s=0.2))

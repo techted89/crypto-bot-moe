@@ -72,8 +72,8 @@ async def _run_engine(engine: BotEngine, max_bars: int | None, interval_s: float
         print(f"engine stopped: {error}", file=sys.stderr)
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    engine = _engine_from_args(args)
+def cmd_run(args: argparse.Namespace, engine: BotEngine | None = None) -> int:
+    engine = engine or _engine_from_args(args)
     max_bars = args.max_bars if args.max_bars and args.max_bars > 0 else None
     if args.tui:
         thread = threading.Thread(
@@ -95,7 +95,9 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_start(args: argparse.Namespace) -> int:
     args.tui = not args.no_tui
-    return cmd_run(args)
+    engine = _engine_from_args(args)
+    engine.reset_runtime_controls()
+    return cmd_run(args, engine=engine)
 
 
 def cmd_tui(args: argparse.Namespace) -> int:
