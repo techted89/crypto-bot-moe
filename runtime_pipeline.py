@@ -50,6 +50,24 @@ class PipelineReport:
     trace_id: str | None = None
 
 
+def _book_levels(levels: tuple[object, ...]) -> tuple[BookLevel, ...]:
+    """Accept either BookLevel objects or plain (price, size) pairs."""
+    normalized: list[BookLevel] = []
+    for level in levels:
+        if isinstance(level, BookLevel):
+            normalized.append(level)
+        else:
+            price, size = level
+            normalized.append(BookLevel(price=float(price), size=float(size)))
+    return tuple(normalized)
+
+
+def _spread_bps(bids: tuple[BookLevel, ...], asks: tuple[BookLevel, ...]) -> float:
+    bid = bids[0].price
+    ask = asks[0].price
+    return (ask - bid) / ((bid + ask) / 2) * 10_000
+
+
 def execute_candles(
     candles: list[Candle],
     *,
@@ -75,6 +93,8 @@ def execute_candles(
     latest = candles[-1]
     if latest.close <= 0 or latest.atr <= 0:
         return PipelineReport("hold", "invalid_latest_candle")
+    if not latest.bids or not latest.asks:
+        return PipelineReport("hold", "empty_book")
     if liquidation_monitor is not None:
         try:
             marked = liquidation_monitor.mark(latest.symbol, latest.close)
@@ -135,7 +155,7 @@ def execute_candles(
         intent,
         price=price,
         notional_usd=quantity * price,
-        spread_bps=(latest.asks[0][0] - latest.bids[0][0]) / ((latest.bids[0][0] + latest.asks[0][0]) / 2) * 10_000,
+        spread_bps=_spread_bps(_book_levels(latest.bids), _book_levels(latest.asks)),
         bar_index=len(candles) - 1,
     )
     if not decision.allowed:
@@ -152,8 +172,8 @@ def execute_candles(
     oms.transition(cid, OrderStatus.RISK_CHECKED, now_ms=int(latest.candle_ts.timestamp() * 1000))
     oms.transition(cid, OrderStatus.SUBMITTED, now_ms=int(latest.candle_ts.timestamp() * 1000) + 1)
     book = L2Book(
-        bids=tuple(BookLevel(price, qty) for price, qty in latest.bids),
-        asks=tuple(BookLevel(price, qty) for price, qty in latest.asks),
+        bids=_book_levels(latest.bids),
+        asks=_book_levels(latest.asks),
     )
     fill = walk_l2_book(book, intent.action, quantity, taker_fee=spec.taker_fee)
     if fill.quantity > 0:
@@ -166,8 +186,8 @@ def execute_candles(
         "candle_ts": latest.candle_ts.isoformat(),
         "timeframe": latest.timeframe,
         "sequence": len(candles),
-        "bid": latest.bids[0][0],
-        "ask": latest.asks[0][0],
+        "bid": _book_levels(latest.bids)[0].price,
+        "ask": _book_levels(latest.asks)[0].price,
         "atr": latest.atr,
         "ema_fast": context.ema_fast,
         "ema_slow": context.ema_slow,

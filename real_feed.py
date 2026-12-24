@@ -230,7 +230,7 @@ class RealExchangeFeed:
             ticker = await self._fetch("fetch_ticker", symbol)
             last = ticker.get("last")
             if last is None:
-                last = (book.bids[0][0] + book.asks[0][0]) / 2
+                last = (book.bids[0].price + book.asks[0].price) / 2
             last_prices[symbol] = float(last)
             try:
                 funding_raw = await self._fetch("fetch_funding_rate", symbol)

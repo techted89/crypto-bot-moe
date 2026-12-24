@@ -94,6 +94,33 @@ def test_pipeline_registers_a_filled_position_for_liquidation_monitoring(tmp_pat
         store.close()
 
 
+def test_pipeline_accepts_book_levels_not_tuples(tmp_path):
+    from execution_sim import BookLevel
+
+    def candle_levels(index: int, price: float) -> Candle:
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        return Candle(
+            symbol="BTC/USDT", timeframe="1m", candle_ts=start + timedelta(minutes=index),
+            open=price - 0.1, high=price + 0.2, low=price - 0.2, close=price,
+            volume=100.0,
+            bids=(BookLevel(price - 0.01, 100.0),),
+            asks=(BookLevel(price + 0.01, 100.0),),
+            atr=10.0, htf_adx=25,
+        )
+
+    candles = [candle_levels(index, 100 + index * 0.1) for index in range(80)]
+    spec = InstrumentSpec("BTC/USDT", tick_size=0.01, lot_size=0.001, min_notional=5)
+    gate = PortfolioRiskGate(RiskConfig(), initial_equity_usd=10_000)
+    oms = OrderManagementSystem()
+    store = RuntimeStore(tmp_path / "pipeline-booklevels.sqlite")
+    try:
+        report = execute_candles(candles, risk_gate=gate, oms=oms, store=store, spec=spec)
+        assert report.status == "filled"
+        assert report.filled_quantity > 0
+    finally:
+        store.close()
+
+
 def test_pipeline_blocks_insufficient_data_before_creating_an_order(tmp_path):
     spec = InstrumentSpec("BTC/USDT", tick_size=0.01, lot_size=0.001, min_notional=5)
     gate = PortfolioRiskGate(RiskConfig(), initial_equity_usd=10_000)
