@@ -46,19 +46,25 @@ def _last(values: Sequence[float]) -> float:
     return float(values[-1])
 
 
-def _stable_intent(context: StrategyContext, action: str, confidence: float, reason: str = "no_setup") -> dict[str, Any]:
+def _stable_intent(
+    context: StrategyContext,
+    action: str,
+    confidence: float,
+    reason: str = "no_setup",
+    strategy_id: str = "moe-multi",
+) -> dict[str, Any]:
     candle = context.candle_ts.isoformat() if hasattr(context.candle_ts, "isoformat") else str(context.candle_ts)
     digest = hashlib.sha256(
         json.dumps(
             {"symbol": context.symbol, "tf": context.timeframe, "candle": candle,
-             "action": action, "reason": reason},
+             "action": action, "reason": reason, "strategy": strategy_id},
             sort_keys=True, separators=(",", ":"),
         ).encode()
     ).hexdigest()
     return {
         "schema_version": "1.0",
         "symbol": context.symbol,
-        "strategy_id": "moe-multi",
+        "strategy_id": strategy_id,
         "candle_ts": context.candle_ts,
         "action": action,
         "confidence": round(max(0.0, min(1.0, confidence)), 6),
@@ -66,7 +72,7 @@ def _stable_intent(context: StrategyContext, action: str, confidence: float, rea
         "max_risk_bps": 25.0,
         "rationale_hash": digest,
         "ttl_ms": 60_000,
-        "idempotency_key": f"moe-multi:{context.symbol}:{context.timeframe}:{candle}:{action}",
+        "idempotency_key": f"{strategy_id}:{context.symbol}:{context.timeframe}:{candle}:{action}",
         "quantity": None,
     }
 
@@ -156,15 +162,38 @@ def build_context(
     )
 
 
-def generate_intent(context: StrategyContext) -> dict[str, Any]:
-    """Return one bounded intent or HOLD. All branches are deterministic and pure."""
+def generate_intent(context: StrategyContext, strategy_id: str = "moe-multi") -> dict[str, Any]:
+    """Return one bounded intent or HOLD for a named strategy."""
     if context.spread_bps > 25:
-        return _stable_intent(context, "HOLD", 0.0, "spread_cap")
+        return _stable_intent(context, "HOLD", 0.0, "spread_cap", strategy_id)
     if len(context.close) < 30 or context.atr <= 0:
-        return _stable_intent(context, "HOLD", 0.0, "insufficient_data")
+        return _stable_intent(context, "HOLD", 0.0, "insufficient_data", strategy_id)
     close = _last(context.close)
     candle_direction = close > _last(context.high[:-1]) if len(context.high) > 1 else False
     candle_down = close < _last(context.low[:-1]) if len(context.low) > 1 else False
+
+    if strategy_id == "ema_cross":
+        if context.ema_fast > context.ema_slow:
+            return _stable_intent(context, "BUY", 0.6, "ema_cross", strategy_id)
+        if context.ema_fast < context.ema_slow:
+            return _stable_intent(context, "SELL", 0.6, "ema_cross", strategy_id)
+        return _stable_intent(context, "HOLD", 0.0, "no_setup", strategy_id)
+    if strategy_id == "trend":
+        if context.htf_adx >= 20 and context.htf_slope > 0 and context.adx >= 20:
+            if close > context.ema_fast > context.ema_slow:
+                return _stable_intent(context, "BUY", 0.72, "trend_up_regime", strategy_id)
+            if close < context.ema_fast < context.ema_slow:
+                return _stable_intent(context, "SELL", 0.72, "trend_down_regime", strategy_id)
+        return _stable_intent(context, "HOLD", 0.0, "trend_regime_not_ready", strategy_id)
+    if strategy_id == "mean_reversion":
+        if context.adx < 20:
+            if close <= context.bb_lower and close < context.vwap:
+                return _stable_intent(context, "BUY", 0.68, "mean_reversion_lower_band", strategy_id)
+            if close >= context.bb_upper and close > context.vwap:
+                return _stable_intent(context, "SELL", 0.68, "mean_reversion_upper_band", strategy_id)
+        return _stable_intent(context, "HOLD", 0.0, "trend_not_mean_reversion", strategy_id)
+    if strategy_id != "moe-multi":
+        return _stable_intent(context, "HOLD", 0.0, f"unknown_strategy:{strategy_id}", strategy_id)
 
     # Regime-gated trend following: higher-timeframe alignment plus ADX confirmation.
     if context.htf_adx >= 20 and context.htf_slope > 0 and context.adx >= 20:

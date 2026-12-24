@@ -76,6 +76,7 @@ def execute_candles(
     store: RuntimeStore,
     spec: InstrumentSpec,
     liquidation_monitor: LiquidationMonitor | None = None,
+    strategy_id: str = "moe-multi",
 ) -> PipelineReport:
     """Consume one completed candle at a time; latest actionable candle executes."""
     if len(candles) < 30:
@@ -112,7 +113,7 @@ def execute_candles(
         oi_change=latest.oi_change,
         adx_period=14,
     )
-    raw = generate_intent(context)
+    raw = generate_intent(context, strategy_id=strategy_id)
     if raw["action"] == "HOLD":
         return PipelineReport("hold", raw["reason"], intent=raw)
     price = latest.close
@@ -130,7 +131,7 @@ def execute_candles(
     payload = {
         "schema_version": "1.0",
         "symbol": latest.symbol,
-        "strategy_id": "moe-multi",
+        "strategy_id": strategy_id,
         "candle_ts": latest.candle_ts,
         "action": raw["action"],
         "confidence": float(raw["confidence"]),

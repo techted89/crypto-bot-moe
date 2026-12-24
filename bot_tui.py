@@ -80,26 +80,38 @@ def _component_lines(status: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _safe_add(stdscr, y: int, x: int, text: str, width: int) -> None:
-    if y < 0 or y >= _height(stdscr):
-        return
-    try:
-        stdscr.addnstr(y, x, text, max(0, width - x))
-    except curses.error:
-        pass
+def _task_lines(status: dict[str, Any], limit: int = 8) -> list[str]:
+    tasks = status.get("tasks") or []
+    lines = [" Tasks:"]
+    if not tasks:
+        lines.append("  (no task data — start the bot or attach to an engine)")
+    for task in tasks[:limit]:
+        position = task.get("position") or task.get("open_position")
+        pos_text = ""
+        if position:
+            pos_text = f" pos={position.get('side')} qty={float(position.get('qty', 0)):.6f}"
+        elif task.get("open_position"):
+            pos_text = " pos=open"
+        lines.append(
+            f"  {task.get('symbol', '?'):<12} bars={task.get('bars', 0):<4} "
+            f"report={task.get('last_report_status') or 'waiting'} "
+            f"reason={task.get('last_report_reason') or '-'} "
+            f"moe={task.get('moe_action') or '-'} fills={task.get('fills_total', 0)} "
+            f"trades={task.get('trades_closed', 0)} pnl=${float(task.get('realized_pnl', 0)):,.2f}"
+            f"{pos_text}"
+        )
+    if len(tasks) > limit:
+        lines.append(f"  ... {len(tasks) - limit} more task(s)")
+    return lines
 
 
-def _height(stdscr) -> int:
-    return max(0, stdscr.getmaxyx()[0])
-
-
-def _draw(stdscr, status: dict[str, Any], engine: Any | None, message: str = "") -> None:
+def _draw(stdscr, status: dict[str, Any], engine: Any | None, message: str = "", *, view: str = "overview") -> None:
     stdscr.erase()
     height, width = stdscr.getmaxyx()
     if engine is not None:
-        running = bool(status.get("running")) and engine.iterations < engine.config.bars
+        max_bars = getattr(engine, "max_bars", None)
         paused = bool(status.get("paused"))
-        state = "PAUSED" if paused else ("FINISHED" if engine.iterations >= engine.config.bars else "RUNNING")
+        state = "PAUSED" if paused else ("FINISHED" if max_bars is not None and engine.iterations >= max_bars else "RUNNING")
     else:
         state = "STOPPED" if status.get("stop_requested") else ("PAUSED" if status.get("paused") else "READY — press x to start")
     positions = status.get("open_positions", [])
@@ -129,9 +141,9 @@ def _draw(stdscr, status: dict[str, Any], engine: Any | None, message: str = "")
         *position_lines,
         " Recent fills:",
         *fill_lines,
-        *_component_lines(status),
-        f" {message}",
-        " Controls: q quit | x start/stop | + topup | s stop | p pause/resume",
+        *(_task_lines(status) if view == "tasks" else _component_lines(status)),
+        f" view: {view} | {message}",
+        " Controls: q quit | x start/stop | v view | + topup | s stop | p pause/resume",
     ]
     for index, line in enumerate(lines[: max(0, height - 1)]):
         _safe_add(stdscr, index, 0, line, width)
@@ -170,7 +182,8 @@ def run_tui(
         stdscr.timeout(500)
         ledger = None if engine is not None else BotLedger(db_path, starting_balance=0)
         engine_thread: threading.Thread | None = None
-        message = "q quit | x start/stop | + topup | s stop | p pause/resume"
+        view = "overview"
+        message = "q quit | x start/stop | v view | + topup | s stop | p pause/resume"
         try:
             while True:
                 try:
@@ -180,7 +193,7 @@ def run_tui(
                         status = ledger.status({})
                 except Exception as error:
                     status = {"error": str(error)}
-                _draw(stdscr, status, engine, message)
+                _draw(stdscr, status, engine, message, view=view)
                 key = stdscr.getch()
                 if key in (ord("q"), 27):
                     break
@@ -213,6 +226,17 @@ def run_tui(
                         message = f"Top-up ${amount:,.2f} accepted."
                     except Exception as error:
                         message = f"Top-up failed: {error}"
+                elif key == ord("v"):
+                    view = "tasks" if view == "overview" else "overview"
+                    message = f"View: {view}"
+                elif key == ord("c"):
+                    feed = (status.get("components") or {}).get("data_feed") or {}
+                    task_count = len(status.get("tasks") or [])
+                    message = (
+                        f"Config: {len(feed.get('symbols') or [])} symbols | "
+                        f"{feed.get('exchange')}/{feed.get('market')} "
+                        f"{feed.get('timeframe')} | tasks={task_count}"
+                    )
                 elif key == ord("s"):
                     if engine is not None:
                         engine.request_stop()

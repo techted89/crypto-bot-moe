@@ -1,0 +1,27 @@
+# Multi-symbol / multi-strategy paper runtime (no secrets).
+# Start with: python3 bot_cli.py start --config config.multi.yaml
+
+bot:
+  symbols: [BTC/USDT, ETH/USDT]
+  market: futures                 # spot | futures
+  exchange: binance               # binance_futures/bybit_futures also supported
+  starting_balance: 10000
+  timeframe: 1m
+
+strategies: [moe-multi, ema_cross]
+strategy_map:
+  BTC/USDT: [moe-multi, ema_cross]
+  ETH/USDT: [moe-multi]
+
+# Optional per-instrument precision/fees. Market type follows bot.market.
+instruments:
+  BTC/USDT:
+    tick_size: 0.1
+    lot_size: 0.001
+    min_notional: 5
+    taker_fee: 0.0005
+  ETH/USDT:
+    tick_size: 0.01
+    lot_size: 0.001
+    min_notional: 5
+    taker_fee: 0.0005

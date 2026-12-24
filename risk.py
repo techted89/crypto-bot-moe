@@ -263,12 +263,15 @@ def sized_quantity(
     """
     if price <= 0 or atr <= 0 or equity_usd <= 0:
         return 0.0
-    from instruments import InstrumentSpec
+    from instruments import InstrumentSpec, MarketType
 
     if not isinstance(spec, InstrumentSpec):
         raise TypeError("spec must be an InstrumentSpec")
     min_notional = spec.min_notional / spec.contract_size
     cap = equity_usd * max_leverage
+    if spec.market_type == MarketType.SPOT:
+        # Spot is cash-backed; never let a leverage setting create a short/negative cash balance.
+        cap = equity_usd
     if min_notional > cap:
         return 0.0
     notional = volatility_target_notional(

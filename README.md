@@ -267,6 +267,39 @@ python3 bot_cli.py resume --db data/bot_ledger.sqlite
 python3 bot_cli.py stop --db data/bot_ledger.sqlite
 ```
 
+## Multi-symbol, multi-strategy, futures, and task view
+
+A runtime YAML can define several symbols, strategies, and market modes. Per-symbol strategy maps let one symbol run multiple strategies while another uses a different set.
+
+```yaml
+bot:
+  symbols: [BTC/USDT, ETH/USDT]
+  market: futures          # spot | futures
+  exchange: binance        # binance, binance_futures, bybit, bybit_futures, kraken, okx
+  starting_balance: 10000
+strategies: [moe-multi, ema_cross]
+strategy_map:
+  BTC/USDT: [moe-multi, ema_cross]
+  ETH/USDT: [moe-multi]
+```
+
+Supported strategy ids: `moe-multi` (full regime/reversion/breakout/funding logic), `ema_cross` (fast/slow EMA cross), `trend` (HTF/ADX trend gate), and `mean_reversion` (low-ADX band reversion). Each symbol runs its mapped strategies sequentially through the shared risk gate, OMS, and ledger; order identity includes the strategy id, so multiple strategies can fill without colliding.
+
+```bash
+# Validate/show configuration
+python3 bot_cli.py config --config config.multi.yaml --json
+
+# Start multi-symbol/futures with per-task status
+python3 bot_cli.py start --config config.multi.yaml --timeframe 1m
+
+# Per-symbol task view (works from a finished/attached ledger)
+python3 bot_cli.py tasks --db data/bot_ledger.sqlite --json
+```
+
+CLI overrides: `--symbols BTC/USDT,ETH/USDT`, `--strategies moe-multi,ema_cross`, `--strategy ema_cross`, `--market futures`, `--exchange binance_futures`. `--config` fills unset values; explicit CLI options win.
+
+TUI: press `v` to switch Overview/Tasks, `c` for a compact config summary, `x` start/stop, `+` top-up, `s` stop, `p` pause/resume. The Tasks view shows each symbol’s bars, last strategy report/reason, MoE action/confidence, fills/closed trades/realized PnL, and open position.
+
 ## Simulated bot: CLI/TUI and automated market linkage
 
 The new `bot_engine.py` connects the deterministic pieces end to end:

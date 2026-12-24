@@ -87,6 +87,46 @@ def test_engine_uses_real_exchange_and_records_fills(tmp_path):
     assert status["stop_requested"] is False
 
 
+def make_multi_engine(tmp_path, *, symbols=("BTC/USDT", "ETH/USDT"), strategies=("moe-multi", "ema_cross")):
+    rows = {symbol: rows_for(symbol, 120) for symbol in symbols}
+    books = {
+        symbol: {"bids": [[99_990.0, 1.0]], "asks": [[100_010.0, 1.0]]}
+        for symbol in symbols
+    }
+    exchange = StubExchange(rows, books)
+    feed = RealExchangeFeed(
+        symbols,
+        exchange_factory=lambda: exchange,
+        timeframe="1m",
+        history_limit=120,
+    )
+    return BotEngine(
+        BotEngineConfig(
+            symbols=symbols,
+            starting_balance=Decimal("10000"),
+            bars=120,
+            timeframe="1m",
+            market="futures",
+            max_leverage=2.0,
+            strategies=strategies,
+            strategy_map={symbol: strategies for symbol in symbols},
+            db_path=tmp_path / "multi.sqlite",
+            runtime_db_path=tmp_path / "multi_runtime.sqlite",
+        ),
+        feed=feed,
+    )
+
+
+def test_engine_multi_symbol_multi_strategy_futures(tmp_path):
+    engine = make_multi_engine(tmp_path)
+    status = asyncio.run(engine.run(max_bars=40, interval_s=0))
+    assert len(status["tasks"]) == 2
+    assert status["fills_total"] > 0
+    assert len(engine.last_strategy_reports) >= 3
+    assert engine._spec("BTC/USDT").market_type == "linear_perp"
+    assert all(task["bars"] > 0 for task in status["tasks"])
+
+
 def test_engine_topup_is_visible_to_later_iterations(tmp_path):
     engine = make_engine(tmp_path, bars=80)
     asyncio.run(engine.run(max_bars=20))

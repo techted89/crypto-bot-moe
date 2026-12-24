@@ -1,7 +1,7 @@
 """Automated real-market-data bot: exchange ingestion -> strategy/risk/execution -> paper ledger."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 import asyncio
 import math
@@ -14,7 +14,7 @@ from automation import AutomationPolicy, AutomationRunner, MarketObservation, an
 from bot_ledger import BotLedger
 from execution_sim import L2Book
 from features import book_imbalance
-from instruments import InstrumentSpec
+from instruments import InstrumentSpec, MarketType
 from leverage import LiquidationMonitor, MaintenanceTier
 from moe_agent import MoEAgent
 from oms import OrderManagementSystem
@@ -34,6 +34,9 @@ class BotEngineConfig:
     exchange_id: str = "kraken"
     market: str = "spot"
     spread_bps: float = 2.0
+    strategies: tuple[str, ...] = ("moe-multi",)
+    strategy_map: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    specs: dict[str, InstrumentSpec] = field(default_factory=dict)
     db_path: Path = Path("data/bot_ledger.sqlite")
     runtime_db_path: Path = Path("data/bot_runtime.sqlite")
     funding_interval_seconds: float = 28_800.0
@@ -69,6 +72,8 @@ class BotEngine:
         )
         self.candles: dict[str, list[Candle]] = {symbol: [] for symbol in self.config.symbols}
         self.ledger = ledger or BotLedger(self.config.db_path, starting_balance=self.config.starting_balance)
+        for symbol in self.config.symbols:
+            self.ledger.register_symbol(symbol)
         self._risk_leverage = min(self.config.max_leverage, 0.5)
         self._initialized = False
         self.bars_processed = 0
@@ -79,6 +84,11 @@ class BotEngine:
         self.last_moe: Any | None = None
         self.last_fill: dict[str, Any] | None = None
         self.last_report: Any | None = None
+        self.last_report_by_symbol: dict[str, Any] = {}
+        self.last_strategy_reports: dict[tuple[str, str], Any] = {}
+        self.last_cycles: dict[str, Any] = {}
+        self.last_moe_by_symbol: dict[str, Any] = {}
+        self.last_errors: dict[str, str] = {}
         self.risk_gate = risk_gate or PortfolioRiskGate(
             RiskConfig(
                 max_spread_bps=25.0,
@@ -112,14 +122,18 @@ class BotEngine:
             for symbol in self.config.symbols
         }
         self.iterations = 0
+        self.max_bars: int | None = None
         self._marks: dict[str, float] = {}
         self._previous_prices: dict[str, float] = {}
         self.last_status: dict[str, Any] = {}
         self.last_reports: dict[str, Any] = {}
 
     def _spec(self, symbol: str) -> InstrumentSpec:
+        if symbol in self.config.specs:
+            return self.config.specs[symbol]
         return InstrumentSpec(
             symbol=symbol,
+            market_type=MarketType.LINEAR_PERP if self.config.market == "futures" else MarketType.SPOT,
             tick_size=self.config.tick_size,
             lot_size=self.config.lot_size,
             min_notional=self.config.min_notional,
@@ -128,6 +142,9 @@ class BotEngine:
             maintenance_margin_rate=0.005,
             max_leverage=self.config.max_leverage,
         )
+
+    def _strategy_ids(self, symbol: str) -> tuple[str, ...]:
+        return self.config.strategy_map.get(symbol) or self.config.strategies
 
     def _control(self, key: str) -> str:
         return self.ledger.get_control(key)
@@ -178,9 +195,11 @@ class BotEngine:
                     data={"adverse_pct": adverse, "entry": entry, "mark": mark},
                 )
 
-    def _apply_report(self, report: Any, symbol: str) -> None:
+    def _apply_report(self, report: Any, symbol: str, strategy_id: str = "moe-multi") -> None:
         self.last_report = report
         self.last_reports[symbol] = report
+        self.last_report_by_symbol[symbol] = report
+        self.last_strategy_reports[(symbol, strategy_id)] = report
         if report.filled_quantity > 0 and report.intent is not None:
             action = report.intent.get("action")
             if action in {"BUY", "SELL"}:
@@ -230,13 +249,14 @@ class BotEngine:
             liquidation_status=self.liquidation_monitor.mark(symbol, price)
             if symbol in self.liquidation_monitor.symbols else None,
         )
+        moe = self.moe_agent.decide(observation, analyze_observation(observation))
         cycle = (self.automation_runner or self.automation_runners[symbol]).run(
-            observation, book, moe_action=self.moe_agent.decide(
-                observation, analyze_observation(observation)
-            ).action
+            observation, book, moe_action=moe.action
         )
         self.last_cycle = cycle
-        self.last_moe = self.moe_agent.last
+        self.last_moe = moe
+        self.last_cycles[symbol] = cycle
+        self.last_moe_by_symbol[symbol] = moe
         for action in cycle.actions:
             if action.status in {"filled", "partial"} and action.risk_allowed:
                 self.ledger.record_fill(
@@ -337,26 +357,31 @@ class BotEngine:
                     asks=book.asks,
                 )
             self.candles[symbol] = candles
-            try:
-                report = execute_candles(
-                    candles,
-                    risk_gate=self.risk_gate,
-                    oms=self.oms,
-                    store=self.store,
-                    spec=self._spec(symbol),
-                    liquidation_monitor=self.liquidation_monitor,
-                )
-            except Exception as error:
-                self.ledger._event(
-                    "pipeline_error",
-                    f"{symbol}: {error}",
-                    symbol=symbol,
-                    data={"error": str(error)},
-                )
-                report = None
-            if report is not None:
-                self._apply_report(report, symbol)
-            marks[symbol] = fresh[-1].close
+            reports: list[Any] = []
+            for strategy_id in self._strategy_ids(symbol):
+                try:
+                    report = execute_candles(
+                        candles,
+                        risk_gate=self.risk_gate,
+                        oms=self.oms,
+                        store=self.store,
+                        spec=self._spec(symbol),
+                        liquidation_monitor=self.liquidation_monitor,
+                        strategy_id=strategy_id,
+                    )
+                except Exception as error:
+                    self.last_errors[symbol] = str(error)
+                    self.ledger._event(
+                        "pipeline_error",
+                        f"{symbol}/{strategy_id}: {error}",
+                        symbol=symbol,
+                        data={"error": str(error), "strategy_id": strategy_id},
+                    )
+                    continue
+                self._apply_report(report, symbol, strategy_id=strategy_id)
+                reports.append(report)
+            if reports:
+                self.last_report = reports[-1]
             self._previous_prices[symbol] = fresh[-1].close
             self.bars_processed += len(fresh)
 
@@ -383,6 +408,7 @@ class BotEngine:
         return await self.run(max_bars=max_bars, interval_s=interval_s)
 
     async def run(self, *, max_bars: int | None = None, interval_s: float = 0.0) -> dict[str, Any]:
+        self.max_bars = max_bars
         if not self._initialized:
             self.candles = await self.feed.warmup()
             self._initialized = True
@@ -411,6 +437,36 @@ class BotEngine:
                     pass
         self.last_status = self.status()
         return self.last_status
+
+    def _task_status(self, status: dict[str, Any]) -> list[dict[str, Any]]:
+        tasks = []
+        positions = {pos["symbol"]: pos for pos in status.get("open_positions", [])}
+        for symbol in self.candles:
+            bars = self.candles.get(symbol, [])
+            summary = self.ledger.symbol_summary(symbol)
+            report = self.last_report_by_symbol.get(symbol)
+            cycle = self.last_cycles.get(symbol)
+            moe = self.last_moe_by_symbol.get(symbol)
+            actions = getattr(cycle, "actions", ()) or ()
+            last_action = actions[-1].side if actions else None
+            tasks.append({
+                "symbol": symbol,
+                "bars": len(bars),
+                "last_bar": bars[-1].candle_ts.isoformat() if bars else None,
+                "last_report_status": getattr(report, "status", None),
+                "last_report_reason": getattr(report, "reason", None),
+                "last_action": last_action,
+                "automation_events": [event.name for event in cycle.events] if cycle is not None else [],
+                "moe_action": moe.action if moe is not None else None,
+                "moe_confidence": moe.confidence if moe is not None else None,
+                "fills_total": summary["fills_total"],
+                "trades_closed": summary["trades_closed"],
+                "realized_pnl": summary["realized_pnl"],
+                "position": positions.get(symbol),
+                "open_position": summary["open_position"],
+                "error": self.last_errors.get(symbol),
+            })
+        return tasks
 
     def _components(self, status: dict[str, Any]) -> dict[str, Any]:
         symbols = list(self.candles)
@@ -487,6 +543,16 @@ class BotEngine:
             "symbols": list(self.candles),
             "running": self._control("stop_requested") != "1",
             "components": self._components(status),
+            "tasks": self._task_status(status),
+            "strategy_reports": [
+                {
+                    "symbol": symbol,
+                    "strategy_id": strategy_id,
+                    "status": getattr(report, "status", None),
+                    "reason": getattr(report, "reason", None),
+                }
+                for (symbol, strategy_id), report in sorted(self.last_strategy_reports.items())
+            ],
             "last_reports": {
                 symbol: {
                     "status": getattr(report, "status", None),

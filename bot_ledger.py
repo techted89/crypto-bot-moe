@@ -90,6 +90,10 @@ class BotLedger:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS tracked_symbols (
+                symbol TEXT PRIMARY KEY,
+                first_ts REAL NOT NULL
+            );
             """
         )
         self.conn.execute(
@@ -270,6 +274,44 @@ class BotLedger:
         self.conn.commit()
         return amount
 
+    def symbols(self) -> list[str]:
+        """All symbols that have ever touched the ledger or been tracked."""
+        rows = self.conn.execute(
+            "SELECT symbol FROM tracked_symbols "
+            "UNION SELECT symbol FROM fills "
+            "UNION SELECT symbol FROM positions "
+            "UNION SELECT symbol FROM trades ORDER BY symbol"
+        ).fetchall()
+        return [row["symbol"] for row in rows]
+
+    def register_symbol(self, symbol: str) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO tracked_symbols(symbol, first_ts) VALUES (?, ?)",
+            (symbol, time.time()),
+        )
+        self.conn.commit()
+
+    def symbol_summary(self, symbol: str) -> dict[str, Any]:
+        """Per-symbol fill/trade counts for the multi-task view."""
+        fills = self.conn.execute("SELECT COUNT(*) FROM fills WHERE symbol=?", (symbol,)).fetchone()[0]
+        trade = self.conn.execute(
+            "SELECT COUNT(*) c, COALESCE(SUM(pnl), 0) pnl, "
+            "COALESCE(SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END), 0) wins, "
+            "COALESCE(SUM(CASE WHEN pnl < 0 THEN 1 ELSE 0 END), 0) losses "
+            "FROM trades WHERE symbol=?",
+            (symbol,),
+        ).fetchone()
+        position = self.conn.execute("SELECT * FROM positions WHERE symbol=?", (symbol,)).fetchone()
+        return {
+            "symbol": symbol,
+            "fills_total": int(fills),
+            "trades_closed": int(trade["c"]),
+            "realized_pnl": float(trade["pnl"]),
+            "winning_trades": int(trade["wins"]),
+            "losing_trades": int(trade["losses"]),
+            "open_position": dict(position) if position is not None else None,
+        }
+
     def status(self, marks: Mapping[str, Decimal | float] | None = None) -> dict[str, Any]:
         self._refresh_cash()
         marks_value = {symbol: float(price) for symbol, price in (marks or {}).items()}
@@ -335,6 +377,7 @@ class BotLedger:
             "fills_recent": fills_recent,
             "paused": self.get_control("paused") == "1",
             "stop_requested": self.get_control("stop_requested") == "1",
+            "tasks": [self.symbol_summary(symbol) for symbol in self.symbols()],
         }
 
     def snapshot(self, marks: Mapping[str, Decimal | float] | None = None) -> dict[str, Any]:

@@ -11,7 +11,7 @@ from contracts import TradeIntent
 from execution_sim import L2Book, walk_l2_book
 from instruments import InstrumentSpec
 from leverage import LiquidationStatus
-from risk import PortfolioRiskGate, volatility_target_notional
+from risk import PortfolioRiskGate, sized_quantity
 
 
 Action = Literal["SIMULATE_ORDER", "ALERT", "REDUCE"]
@@ -296,13 +296,13 @@ class AutomationRunner:
                 side=event.side,
             )
 
-        notional = volatility_target_notional(
+        quantity = sized_quantity(
             observation.price,
             observation.atr,
             observation.equity_usd,
+            self.spec,
             max_leverage=self.risk_gate.config.max_leverage,
         )
-        quantity = self.spec.quantize_quantity(notional / observation.price)
         if quantity <= 0:
             return SimulatedOrder(event.name, "SIMULATE_ORDER", False, "below_min_notional",
                                   0.0, 0.0, 0.0, 0.0, "blocked", order_id)
