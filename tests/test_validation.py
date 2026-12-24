@@ -1,10 +1,32 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import math
 
 import pytest
 
+from config_runtime import load_config
 from validation import monte_carlo_resample, purged_k_fold, walk_forward
+
+
+def test_config_loads_automation_and_leverage_policy(tmp_path):
+    cfg = load_config("config.yaml")
+    assert cfg.automation.cooldown_bars == 3
+    assert cfg.automation.max_events_per_cycle == 5
+    assert cfg.leverage.safety_buffer_pct == 5.0
+    assert cfg.leverage.maintenance_tiers[0] == (0.0, 0.005)
+
+
+def test_config_rejects_nonpositive_automation_cooldown(tmp_path):
+    import yaml
+
+    raw = yaml.safe_load(Path("config.yaml").read_text())
+    raw["automation"]["cooldown_bars"] = -1
+    path = tmp_path / "bad.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError):
+        load_config(path)
 
 
 def test_walk_forward_has_nonoverlapping_purged_chronological_windows():

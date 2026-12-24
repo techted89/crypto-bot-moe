@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""CLI and optional TUI for the fully simulated paper bot."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from decimal import Decimal, InvalidOperation
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+from bot_engine import BotEngine, BotEngineConfig
+from bot_ledger import BotLedger
+from real_feed import RealExchangeFeed
+
+
+def _symbols(raw: str) -> tuple[str, ...]:
+    return tuple(part.strip().upper() for part in raw.split(",") if part.strip())
+
+
+def _engine_from_args(args: argparse.Namespace) -> BotEngine:
+    config = BotEngineConfig(
+        symbols=_symbols(args.symbols),
+        starting_balance=Decimal(str(args.starting_balance)),
+        bars=args.bars,
+        timeframe=args.timeframe,
+        db_path=Path(args.db),
+        runtime_db_path=Path(args.runtime_db),
+        funding_interval_seconds=args.funding_interval_seconds,
+        max_leverage=args.max_leverage,
+        stop_loss_pct=args.stop_loss_pct,
+        exchange_id=args.exchange,
+        market=args.market,
+    )
+    if getattr(args, "stub_feed", False):
+        # Explicit offline smoke-test hook; never the default and never used by the TUI normal path.
+        from tests.test_bot_engine import StubExchange, rows_for
+
+        rows = rows_for("BTC/USDT", 120)
+        books = {"BTC/USDT": {"bids": [[99_990.0, 1.0]], "asks": [[100_010.0, 1.0]]}}
+        feed = RealExchangeFeed(
+            config.symbols,
+            exchange_factory=lambda: StubExchange({"BTC/USDT": rows}, books),
+            timeframe=config.timeframe,
+            history_limit=max(50, config.bars),
+        )
+        return BotEngine(config, feed=feed)
+    return BotEngine(config)
+
+
+def _print_status(status: dict[str, Any], *, as_json: bool = False) -> None:
+    if as_json:
+        print(json.dumps(status, default=str, indent=2, sort_keys=True))
+        return
+    print(f"bars_processed={status.get('bars_processed', 0)} "
+          f"fills={status.get('fills_total', 0)} "
+          f"trades_closed={status.get('trades_closed', 0)} "
+          f"wins={status.get('winning_trades', 0)} losses={status.get('losing_trades', 0)} "
+          f"win_rate={status.get('win_rate', 0):.2%} "
+          f"cash={float(status.get('cash', 0)):,.2f} "
+          f"equity={float(status.get('equity', 0)):,.2f} "
+          f"realized={float(status.get('realized_pnl', 0)):,.2f} "
+          f"open_positions={status.get('positions_count', 0)}")
+
+
+async def _run_engine(engine: BotEngine, max_bars: int | None, interval_s: float) -> None:
+    try:
+        await engine.run(max_bars=max_bars, interval_s=interval_s)
+    except Exception as error:
+        print(f"engine stopped: {error}", file=sys.stderr)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    engine = _engine_from_args(args)
+    max_bars = args.max_bars if args.max_bars and args.max_bars > 0 else None
+    if args.tui:
+        thread = threading.Thread(
+            target=lambda: asyncio.run(_run_engine(engine, max_bars, args.interval)),
+            daemon=True,
+        )
+        thread.start()
+        from bot_tui import run_tui
+
+        run_tui(engine=engine)
+        engine.request_stop()
+        thread.join(timeout=2)
+        _print_status(engine.status(), as_json=args.json)
+        return 0
+    status = asyncio.run(engine.run(max_bars=max_bars, interval_s=args.interval))
+    _print_status(status, as_json=args.json)
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    db = Path(args.db)
+    if not db.exists():
+        print(f"no ledger at {db}", file=sys.stderr)
+        return 2
+    ledger = BotLedger(db, starting_balance=0)
+    try:
+        _print_status(ledger.status({}), as_json=args.json)
+    finally:
+        ledger.close()
+    return 0
+
+
+def cmd_topup(args: argparse.Namespace) -> int:
+    try:
+        amount = Decimal(str(args.amount))
+    except InvalidOperation:
+        print("amount must be numeric", file=sys.stderr)
+        return 2
+    ledger = BotLedger(args.db, starting_balance=0)
+    try:
+        ledger.add_balance(amount, note=args.note)
+        _print_status(ledger.status({}), as_json=args.json)
+    finally:
+        ledger.close()
+    return 0
+
+
+def _set_control(args: argparse.Namespace, key: str, value: str) -> int:
+    ledger = BotLedger(args.db, starting_balance=0)
+    try:
+        ledger.set_control(key, value)
+        print(f"{key}={value}")
+    finally:
+        ledger.close()
+    return 0
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    return _set_control(args, "stop_requested", "1")
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    return _set_control(args, "paused", "1")
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    return _set_control(args, "paused", "0")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Simulated crypto bot CLI/TUI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="run the simulated bot (TUI by default)")
+    run.add_argument("--symbols", default="BTC/USDT")
+    run.add_argument("--bars", type=int, default=200)
+    run.add_argument("--timeframe", default="5m", choices=["1m", "5m", "15m", "1h"])
+    run.add_argument("--exchange", default="kraken", choices=["binance", "binance_futures", "bybit", "bybit_futures", "kraken", "okx"])
+    run.add_argument("--market", default="spot", choices=["spot", "futures"])
+    run.add_argument("--starting-balance", default="10000")
+    run.add_argument("--funding-interval-seconds", type=float, default=28_800.0)
+    run.add_argument("--max-leverage", type=float, default=2.0)
+    run.add_argument("--stop-loss-pct", type=float, default=0.02)
+    run.add_argument("--stub-feed", action="store_true", help="offline smoke test only; uses a stub exchange, never the default")
+    run.add_argument("--db", default="data/bot_ledger.sqlite")
+    run.add_argument("--runtime-db", default="data/bot_runtime.sqlite")
+    run.add_argument("--max-bars", type=int, default=200, help="0=until stopped")
+    run.add_argument("--interval", type=float, default=0.05, help="seconds between simulated bars")
+    run.add_argument("--no-tui", action="store_true", help="print a summary instead of the TUI")
+    run.add_argument("--json", action="store_true", help="JSON output")
+    run.set_defaults(func=cmd_run)
+
+    status = sub.add_parser("status", help="show ledger/status")
+    status.add_argument("--db", default="data/bot_ledger.sqlite")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=cmd_status)
+
+    topup = sub.add_parser("topup", help="add simulated balance")
+    topup.add_argument("--db", default="data/bot_ledger.sqlite")
+    topup.add_argument("--amount", required=True)
+    topup.add_argument("--note", default="cli topup")
+    topup.add_argument("--json", action="store_true")
+    topup.set_defaults(func=cmd_topup)
+
+    stop = sub.add_parser("stop", help="request a clean stop")
+    stop.add_argument("--db", default="data/bot_ledger.sqlite")
+    stop.set_defaults(func=cmd_stop)
+
+    pause = sub.add_parser("pause", help="pause processing")
+    pause.add_argument("--db", default="data/bot_ledger.sqlite")
+    pause.set_defaults(func=cmd_pause)
+
+    resume = sub.add_parser("resume", help="resume processing")
+    resume.add_argument("--db", default="data/bot_ledger.sqlite")
+    resume.set_defaults(func=cmd_resume)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "run" and args.no_tui:
+        args.tui = False
+    elif args.command == "run":
+        args.tui = True
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

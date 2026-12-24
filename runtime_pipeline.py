@@ -11,6 +11,7 @@ import pandas as pd
 from contracts import TradeIntent, make_client_order_id
 from execution_sim import L2Book, BookLevel, walk_l2_book
 from instruments import InstrumentSpec
+from leverage import LiquidationMonitor
 from oms import OrderManagementSystem, OrderStatus
 from risk import PortfolioRiskGate, volatility_target_notional
 from storage import RuntimeStore
@@ -56,6 +57,7 @@ def execute_candles(
     oms: OrderManagementSystem,
     store: RuntimeStore,
     spec: InstrumentSpec,
+    liquidation_monitor: LiquidationMonitor | None = None,
 ) -> PipelineReport:
     """Consume one completed candle at a time; latest actionable candle executes."""
     if len(candles) < 30:
@@ -73,6 +75,13 @@ def execute_candles(
     latest = candles[-1]
     if latest.close <= 0 or latest.atr <= 0:
         return PipelineReport("hold", "invalid_latest_candle")
+    if liquidation_monitor is not None:
+        try:
+            marked = liquidation_monitor.mark(latest.symbol, latest.close)
+        except KeyError:
+            marked = None
+        if marked is not None and marked.status != "safe":
+            return PipelineReport("liquidation_risk", marked.status)
     context = build_context(
         frame,
         htf_ema_fast=[latest.htf_ema_fast] * 3 if latest.htf_ema_fast is not None else None,
@@ -171,6 +180,14 @@ def execute_candles(
     })
     if fill.quantity > 0:
         risk_gate.register_position(latest.symbol, intent.action, len(candles) - 1, fill.quantity * price)
+        if liquidation_monitor is not None and latest.symbol not in liquidation_monitor.symbols:
+            liquidation_margin = fill.notional / risk_gate.config.max_leverage
+            liquidation_monitor.register(
+                latest.symbol,
+                signed_quantity=fill.quantity if intent.action == "BUY" else -fill.quantity,
+                entry_price=fill.average_price,
+                margin_balance=liquidation_margin,
+            )
     return PipelineReport(
         fill.status,
         "filled" if fill.status == "filled" else "partial_or_insufficient_depth",

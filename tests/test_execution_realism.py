@@ -16,6 +16,7 @@ def test_instrument_spec_is_immutable_and_quantizes_conservatively():
     assert spec.quantize_quantity(1.2349) == pytest.approx(1.234)
     assert spec.quantize_price(100.06) == pytest.approx(100.1)
     assert spec.quantize_price(100.06, side="buy") == pytest.approx(100.1)
+    assert spec.quantize_price(100.06, side="BUY") == pytest.approx(100.1)
     assert spec.quantize_price(100.06, side="sell") == pytest.approx(100.0)
     assert spec.validate_order(100.0, 0.0001) == "below_min_notional"
 

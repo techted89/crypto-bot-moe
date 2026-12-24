@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from instruments import InstrumentSpec
+from leverage import LiquidationMonitor, MaintenanceTier
 from oms import OrderManagementSystem
 from risk import PortfolioRiskGate, RiskConfig
 from runtime_pipeline import Candle, execute_candles
@@ -42,6 +43,53 @@ def test_pipeline_enforces_risk_oms_and_audit_on_idempotent_replay(tmp_path):
         assert replay.order_id == first.order_id
         assert len(oms.ledger) == before_ledger
         assert sum(order.filled_quantity for order in oms.ledger if order.status.name == "FILLED") == pytest.approx(first.filled_quantity)
+    finally:
+        store.close()
+
+
+def test_pipeline_blocks_new_entries_when_marked_position_is_near_liquidation(tmp_path):
+    spec = InstrumentSpec("BTC/USDT", tick_size=0.01, lot_size=0.001, min_notional=5)
+    gate = PortfolioRiskGate(RiskConfig(), initial_equity_usd=10_000)
+    oms = OrderManagementSystem()
+    store = RuntimeStore(tmp_path / "pipeline-liquidation.sqlite")
+    monitor = LiquidationMonitor((MaintenanceTier(0, 0.05),), safety_buffer_pct=5)
+    monitor.register("BTC/USDT", signed_quantity=2, entry_price=100, margin_balance=100)
+    try:
+        candles = [candle(index, 55) for index in range(80)]
+        report = execute_candles(
+            candles,
+            risk_gate=gate,
+            oms=oms,
+            store=store,
+            spec=spec,
+            liquidation_monitor=monitor,
+        )
+        assert report.status == "liquidation_risk"
+        assert report.reason == "near_liquidation"
+        assert oms.ledger == ()
+    finally:
+        store.close()
+
+
+def test_pipeline_registers_a_filled_position_for_liquidation_monitoring(tmp_path):
+    spec = InstrumentSpec("BTC/USDT", tick_size=0.01, lot_size=0.001, min_notional=5)
+    gate = PortfolioRiskGate(RiskConfig(), initial_equity_usd=10_000)
+    oms = OrderManagementSystem()
+    store = RuntimeStore(tmp_path / "pipeline-monitor.sqlite")
+    monitor = LiquidationMonitor((MaintenanceTier(0, 0.05),), safety_buffer_pct=5)
+    try:
+        candles = [candle(index, 100 + index * 0.1) for index in range(80)]
+        report = execute_candles(
+            candles,
+            risk_gate=gate,
+            oms=oms,
+            store=store,
+            spec=spec,
+            liquidation_monitor=monitor,
+        )
+        assert report.status == "filled"
+        assert "BTC/USDT" in monitor.symbols
+        assert monitor.mark("BTC/USDT", 100).status == "safe"
     finally:
         store.close()
 

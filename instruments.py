@@ -94,8 +94,9 @@ class InstrumentSpec:
         """Round to nearest tick, or conservatively down/up for sell/buy."""
         step = Decimal(str(self.tick_size))
         scaled = Decimal(str(price)) / step
-        rounding = {"buy": ROUND_CEILING, "sell": ROUND_FLOOR}.get(side, None)
-        if rounding is None and side is not None:
+        normalized = side.lower() if side is not None else None
+        rounding = {"buy": ROUND_CEILING, "sell": ROUND_FLOOR}.get(normalized)
+        if side is not None and rounding is None:
             raise ValueError("side must be buy or sell")
         ticks = scaled.to_integral_value(rounding=rounding) if rounding else round(scaled)
         return float(ticks * step)

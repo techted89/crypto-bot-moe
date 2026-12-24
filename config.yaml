@@ -39,6 +39,22 @@ risk:
   feed_disconnect_seconds: 5.0
   volatility_target_pct: 1.0
 
+automation:
+  price_change_pct: 0.005
+  volatility_pct: 0.02
+  funding_z: 2.0
+  spread_bps: 50.0
+  liquidation_buffer_pct: 5.0
+  cooldown_bars: 3
+  max_events_per_cycle: 5
+
+leverage:
+  safety_buffer_pct: 5.0
+  maintenance_tiers:
+    - [0, 0.005]
+    - [1000, 0.004]
+    - [5000, 0.003]
+
 indicators:
   ema_fast: 12
   ema_slow: 26

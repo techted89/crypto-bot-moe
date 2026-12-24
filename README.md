@@ -28,6 +28,19 @@ crypto-bot/
 ├── risk.py                 # portfolio limits, cooldown/hysteresis, vol targeting
 ├── execution_sim.py        # L2 walking, queue/limit fills, funding, margin
 ├── instruments.py          # CCXT metadata, tick/lot quantization, universe registry
+├── sizing.py               # fractional Kelly, fee/edge gate, liquidation-distance buffer
+├── regime.py               # trend/mean-revert/high-vol/illiquid classifier
+├── orders.py               # Decimal TradePlan schema and deterministic client IDs
+├── execution_plans.py      # paper simulation for limit/market/post-only/IOC/FOK/stop-limit
+├── reconciliation.py       # local-vs-exchange position reconciliation
+├── ingest.py               # Decimal MarketTick normalization and sequence gaps
+├── real_feed.py              # public CCXT exchange data: OHLCV, L2 book, ticker, funding, OI
+├── bot_ledger.py           # SQLite balance, positions, round-trip trades, funding
+├── bot_engine.py           # real exchange ingestion -> pipeline -> ledger -> automation
+├── bot_cli.py              # CLI: run/status/topup/stop/pause/resume
+├── bot_tui.py              # curses dashboard with live status and controls
+├── automation.py           # event triggers, cooldown/dedupe, analysis, paper order simulation
+├── leverage.py             # tiered maintenance margin and isolated liquidation engine
 ├── strategies.py           # pure MTF/mean-reversion/squeeze/funding/pairs/TWAP logic
 ├── features.py             # MTF alignment, funding z, OI/basis/OBI/CVD, ADX
 ├── validation.py           # purged walk-forward/k-fold and Monte Carlo bootstrap
@@ -210,6 +223,44 @@ python3 bot_moe_testnet.py
 ```
 
 Expected output: a `simulated_fill` with `_provider: "local"` and a row written to `data/paper_ledger.sqlite`.
+
+## Simulated bot: CLI/TUI and automated market linkage
+
+The new `bot_engine.py` connects the deterministic pieces end to end:
+
+1. `real_feed.RealExchangeFeed` fetches real public exchange OHLCV, L2 order books, tickers, funding rates, and open interest through CCXT. There is no synthetic price generator and no fake-data fallback; an unavailable exchange raises `FeedError`.
+2. `runtime_pipeline.execute_candles` runs strategy → risk → OMS → L2 fill → audit for each newly closed real candle, using the current real book for fills.
+3. `bot_ledger.BotLedger` records fills, round-trip trades, fees, funding, equity, open positions, and deposits.
+4. `automation.AutomationRunner` adds event-driven paper orders with cooldown/dedupe and risk gating.
+5. `BotEngine` applies a 2% stop-loss, liquidation prechecks, funding accrual, and controls for pause/stop/top-up.
+
+Run the TUI (default for `run`):
+
+```bash
+python3 bot_cli.py run --symbols BTC/USDT,ETH/USDT --bars 200
+```
+
+By default the bot polls a live public exchange with CCXT (Kraken; Binance/Bybit may be geo-blocked from some networks, `--exchange binance` still works where allowed). If the exchange returns no data or a gap, the bot stops with `FeedError`/`FeedGapError` instead of using fake prices.
+
+TUI keys: `q` quit, `+` top-up (prompts for an amount), `s` request stop, `p` pause/resume. The dashboard shows balance/cash, equity, realized/unrealized PnL, fees, funding, closed trades, wins/losses/win rate, max drawdown, open positions, and recent fills.
+
+Headless/demo run:
+
+```bash
+python3 bot_cli.py run --no-tui --max-bars 200 --json
+```
+
+Control a running or existing ledger from another shell:
+
+```bash
+python3 bot_cli.py status --db data/bot_ledger.sqlite --json
+python3 bot_cli.py topup --db data/bot_ledger.sqlite --amount 1000 --note "test deposit"
+python3 bot_cli.py pause --db data/bot_ledger.sqlite
+python3 bot_cli.py resume --db data/bot_ledger.sqlite
+python3 bot_cli.py stop --db data/bot_ledger.sqlite
+```
+
+Top-up is written to SQLite and the engine reads it at the start of each iteration. `stop` is a cooperative control flag; the bot exits after the current bar/iteration. Incoming market data is real public exchange data; fills, PnL, and ledger accounting are simulated paper trades. No exchange credentials, live orders, or `locks/LIVE_TRADING.arm` are used.
 
 ## Running the WebSocket runner
 
@@ -459,6 +510,17 @@ python -m compileall -q *.py
 - `execution_sim.py` walks L2 books, enforces max slippage/partial fills, models limit queue position and trade-through, settles funding only on configured UTC boundaries, and computes mark-vs-last margin/liquidation status.
 - `instruments.py` caches exchange metadata daily, quantizes orders to tick/lot, validates minimum notional/fees/leverage, and ranks/filters the tradable universe.
 - `features.py` and `strategies.py` add closed-higher-timeframe alignment, funding z/basis/OI divergence/OBI/CVD, ADX, regime-gated trend, mean reversion, squeeze breakouts, pairs spread z-scores and seeded TWAP slices.
+- `real_feed.py` reads public market data from Binance/Bybit/Kraken/OKX via CCXT; `bot_engine.py` requires newly closed candles and a current real book, and stops on gaps/feed errors instead of substituting synthetic data.
+- `bot_ledger.py` is the SQLite paper ledger: cash/deposits, positions with average entry/fees, round-trip trades, wins/losses/win rate, funding accrual, equity curve, max drawdown, and cooperative pause/stop controls.
+- `bot_engine.py` wires real exchange candles into the existing strategy/risk/OMS/L2 pipeline, records fills in the ledger, applies a 2% stop-loss, accrues funding, checks liquidation, and runs automation orders.
+- `bot_cli.py` exposes `run`, `status`, `topup`, `pause`, `resume`, and `stop`; `bot_tui.py` is the curses dashboard with live balances, PnL, trades, positions, and controls.
+- `sizing.py` implements fractional Kelly with a safety cap, Kelly-to-notional conversion with leverage cap, expected-edge-vs-fees/slippage/spread/buffer gates, and the liquidation-distance rule `distance >= max(3*ATR, max adverse excursion)`.
+- `regime.py` classifies liquid/high-vol/trend/mean-reverting states from ADX, ATR%, spread, quote volume, EMA alignment, and return, with liquidity/high-vol precedence.
+- `orders.py` provides Decimal-typed immutable `TradePlan` objects for limit/market/post-only/stop-limit/IOC/FOK, deterministic client-order IDs from strategy/signal bucket/symbol/side/leg, plan validation, and tick/lot/min-notional quantization against an instrument spec.
+- `execution_plans.py` simulates those plans against L2 books, including post-only rejection, IOC partial fills, FOK rejection, stop-limit trigger gating, and Decimal-filled quantities/averages/fees.
+- `reconciliation.py` compares local and exchange positions with Decimal tolerance and reports reconciled/mismatch/local-only/exchange-only.
+- `ingest.py` normalizes ticks to Decimal, rejects crossed/non-positive books and timestamp inversion, and detects sequence gaps/duplicates.
+- `leverage.py` adds isolated linear-perp liquidation math with tiered maintenance brackets, mark/last-aware status, safety buffers, and a multi-position monitor. `runtime_pipeline.py` accepts a monitor, refuses entries when a marked position is near liquidation, and registers fills with isolated margin.
 - `validation.py` provides purged walk-forward and k-fold splits plus seeded Monte Carlo trade-order bootstrap; use it before accepting a parameter set.
 - `runtime_pipeline.py` wires one completed candle through strategy → strict intent → risk gate → deterministic OMS ID → L2 fill → SQLite audit. It is deliberately paper-only and does not place exchange orders.
 - `moe_runtime.py` adds persistent HTTP clients, hedged high-volatility dispatch, rolling accuracy/Brier weights, timeouts/cooldowns, schema/expiry validation and safe local fallback. `moe_sidecar.py` exposes it on loopback as `/healthz` and `/v1/intent`; `moe_daemon.py` supervises that process, and `diagnostics.py` is read-only for SQLite/calibration/overfit reports.
@@ -473,7 +535,7 @@ Run the MoE daemon directly with:
 python moe_daemon.py --host 127.0.0.1 --port 8765
 ```
 
-Honest limits of this pass: `runtime_pipeline.py` keeps the OMS in memory (not durable across process restarts), does not implement stop/trail management or leverage liquidation in the pipeline, and the legacy `fake_fund_bot.py`/`backtest.py` remain simulation-only without the new queue/maker model. Use the new modules for new paper/testnet work; port their order logic into `fake_fund_bot.py` before treating fill realism as complete.
+Honest limits of this pass: `runtime_pipeline.py` keeps the OMS in memory (not durable across process restarts), does not implement stop/trail management, and the legacy `fake_fund_bot.py`/`backtest.py` remain simulation-only without the new queue/maker model. Automation and liquidation are paper-only; no live order path is added. Use the new modules for new paper/testnet work; port their order logic into `fake_fund_bot.py` before treating fill realism as complete. The new `bot_engine`/CLI/TUI trades with real public market data and simulated paper fills/accounting only; it does not connect to an exchange for orders or require live permissions.
 
 ## Safety summary
 

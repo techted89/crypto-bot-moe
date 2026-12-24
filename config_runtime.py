@@ -78,12 +78,41 @@ class MoeSettings(StrictModel):
     calibration_weight_floor: PositiveFloat = 0.1
 
 
+class AutomationSettings(StrictModel):
+    price_change_pct: float = Field(gt=0, le=1, default=0.005)
+    volatility_pct: float = Field(gt=0, le=100, default=0.02)
+    funding_z: float = Field(ge=0, le=10, default=2.0)
+    spread_bps: float = Field(gt=0, default=50.0)
+    liquidation_buffer_pct: float = Field(ge=0, le=100, default=5.0)
+    cooldown_bars: int = Field(ge=0, default=3)
+    max_events_per_cycle: int = Field(ge=1, le=20, default=5)
+
+
+class LeverageSettings(StrictModel):
+    safety_buffer_pct: float = Field(ge=0, le=100, default=5.0)
+    maintenance_tiers: tuple[tuple[float, float], ...] = ((0.0, 0.005),)
+
+    @field_validator("maintenance_tiers")
+    @classmethod
+    def validate_tiers(cls, values: tuple[tuple[float, float], ...]) -> tuple[tuple[float, float], ...]:
+        if not values:
+            raise ValueError("maintenance tiers must not be empty")
+        validated = tuple((float(lower), float(rate)) for lower, rate in values)
+        if any(lower < 0 or not 0 <= rate < 1 for lower, rate in validated):
+            raise ValueError("invalid maintenance tier")
+        if any(validated[index][0] > validated[index + 1][0] for index in range(len(validated) - 1)):
+            raise ValueError("maintenance tiers must be sorted by notional")
+        return validated
+
+
 class AppConfig(StrictModel):
     """Non-secret config. API keys and human live confirmation are forbidden."""
 
     bot: BotSettings
     fund: FundSettings
     risk: RiskSettings = Field(default_factory=RiskSettings)
+    automation: AutomationSettings = Field(default_factory=AutomationSettings)
+    leverage: LeverageSettings = Field(default_factory=LeverageSettings)
     indicators: dict[str, object] = Field(default_factory=dict)
     moe: MoeSettings
     ws: dict[str, str]
