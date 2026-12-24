@@ -251,17 +251,36 @@ class AutomationRunner:
         self.risk_gate = risk_gate
         self.last_event_bar: dict[str, int] = {}
 
-    def run(self, observation: MarketObservation, book: L2Book) -> AutomationCycle:
+    def run(self, observation: MarketObservation, book: L2Book,
+            moe_action: str | None = None) -> AutomationCycle:
         analysis = analyze_observation(observation)
         events = evaluate_events(observation, analysis, self.policy, self.last_event_bar)
         for event in events:
             self.last_event_bar[event.dedupe_key] = observation.bar_index
-        actions = tuple(self._simulate(event, observation, book) for event in events)
+        actions = tuple(
+            self._simulate(event, observation, book, moe_action=moe_action)
+            for event in events
+        )
         return AutomationCycle(analysis=analysis, events=tuple(events), actions=actions)
 
     def _simulate(self, event: AutomationEvent, observation: MarketObservation,
-                 book: L2Book) -> SimulatedOrder:
+                 book: L2Book, moe_action: str | None = None) -> SimulatedOrder:
         order_id = _digest(observation.symbol, event.name, observation.bar_index)
+        if moe_action in {"BUY", "SELL"} and event.side in {"BUY", "SELL"}:
+            if event.side != moe_action:
+                return SimulatedOrder(
+                    event_name=event.name,
+                    action=event.suggested_action,
+                    risk_allowed=False,
+                    risk_reason="moe_disagreement",
+                    quantity=0.0,
+                    average_price=0.0,
+                    fee=0.0,
+                    notional=0.0,
+                    status="blocked",
+                    order_id=order_id,
+                    side=event.side,
+                )
         if event.suggested_action != "SIMULATE_ORDER" or event.side not in {"BUY", "SELL"}:
             return SimulatedOrder(
                 event_name=event.name,

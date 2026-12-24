@@ -27,8 +27,8 @@ def _engine_from_args(args: argparse.Namespace) -> BotEngine:
         bars=args.bars,
         timeframe=args.timeframe,
         db_path=Path(args.db),
-        runtime_db_path=Path(args.runtime_db),
-        funding_interval_seconds=args.funding_interval_seconds,
+        runtime_db_path=Path(getattr(args, "runtime_db", "data/bot_runtime.sqlite")),
+        funding_interval_seconds=getattr(args, "funding_interval_seconds", 28_800.0),
         max_leverage=args.max_leverage,
         stop_loss_pct=args.stop_loss_pct,
         exchange_id=args.exchange,
@@ -90,6 +90,19 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 0
     status = asyncio.run(engine.run(max_bars=max_bars, interval_s=args.interval))
     _print_status(status, as_json=args.json)
+    return 0
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    args.tui = not args.no_tui
+    return cmd_run(args)
+
+
+def cmd_tui(args: argparse.Namespace) -> int:
+    engine = _engine_from_args(args)
+    from bot_tui import run_tui
+
+    run_tui(db_path=args.db, engine_factory=lambda: engine)
     return 0
 
 
@@ -165,6 +178,38 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-tui", action="store_true", help="print a summary instead of the TUI")
     run.add_argument("--json", action="store_true", help="JSON output")
     run.set_defaults(func=cmd_run)
+
+    start = sub.add_parser("start", help="start the bot (TUI by default)")
+    start.add_argument("--symbols", default="BTC/USDT")
+    start.add_argument("--bars", type=int, default=200)
+    start.add_argument("--timeframe", default="5m", choices=["1m", "5m", "15m", "1h"])
+    start.add_argument("--exchange", default="kraken", choices=["binance", "binance_futures", "bybit", "bybit_futures", "kraken", "okx"])
+    start.add_argument("--market", default="spot", choices=["spot", "futures"])
+    start.add_argument("--starting-balance", default="10000")
+    start.add_argument("--funding-interval-seconds", type=float, default=28_800.0)
+    start.add_argument("--max-leverage", type=float, default=2.0)
+    start.add_argument("--stop-loss-pct", type=float, default=0.02)
+    start.add_argument("--stub-feed", action="store_true")
+    start.add_argument("--db", default="data/bot_ledger.sqlite")
+    start.add_argument("--runtime-db", default="data/bot_runtime.sqlite")
+    start.add_argument("--max-bars", type=int, default=0, help="0=until stopped")
+    start.add_argument("--interval", type=float, default=0.5)
+    start.add_argument("--no-tui", action="store_true")
+    start.add_argument("--json", action="store_true")
+    start.set_defaults(func=cmd_start)
+
+    tui = sub.add_parser("tui", help="open the component dashboard and start the engine with x")
+    tui.add_argument("--db", default="data/bot_ledger.sqlite")
+    tui.add_argument("--symbols", default="BTC/USDT")
+    tui.add_argument("--timeframe", default="5m", choices=["1m", "5m", "15m", "1h"])
+    tui.add_argument("--exchange", default="kraken", choices=["binance", "binance_futures", "bybit", "bybit_futures", "kraken", "okx"])
+    tui.add_argument("--market", default="spot", choices=["spot", "futures"])
+    tui.add_argument("--starting-balance", default="10000")
+    tui.add_argument("--bars", type=int, default=200)
+    tui.add_argument("--max-leverage", type=float, default=2.0)
+    tui.add_argument("--stop-loss-pct", type=float, default=0.02)
+    tui.add_argument("--stub-feed", action="store_true")
+    tui.set_defaults(func=cmd_tui)
 
     status = sub.add_parser("status", help="show ledger/status")
     status.add_argument("--db", default="data/bot_ledger.sqlite")

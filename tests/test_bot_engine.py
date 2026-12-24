@@ -118,6 +118,22 @@ def test_engine_pause_halts_processing(tmp_path):
     assert status["paused"] is True
 
 
+def test_status_exposes_components_and_moe_agent(tmp_path):
+    engine = make_engine(tmp_path)
+    status = asyncio.run(engine.run(max_bars=10))
+    components = status["components"]
+    for name in ("data_feed", "ingestion", "strategy_risk", "oms_execution", "ledger", "automation", "moe_agent", "controls"):
+        assert name in components
+    assert components["moe_agent"]["mode"] == "local_deterministic"
+    assert components["moe_agent"]["last_action"] in {"BUY", "SELL", "HOLD"}
+    assert components["controls"]["bars_processed"] == status["bars_processed"]
+    from bot_tui import _component_lines
+
+    rendered = "\n".join(_component_lines(status))
+    assert "moe_agent" in rendered
+    assert "data_feed" in rendered
+
+
 def test_external_topup_from_another_connection_is_seen_by_the_running_engine(tmp_path):
     engine = make_engine(tmp_path, bars=300)
 

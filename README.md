@@ -224,6 +224,49 @@ python3 bot_moe_testnet.py
 
 Expected output: a `simulated_fill` with `_provider: "local"` and a row written to `data/paper_ledger.sqlite`.
 
+## Install
+
+```bash
+./setup.sh --test
+```
+
+The script checks Python 3.10+, creates `.venv`, installs `requirements.txt`, creates `data/`, verifies imports, and optionally runs the test suite. Manual equivalent:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+mkdir -p data
+```
+
+No exchange credentials are required. Public market data is read-only; paper fills are simulated.
+
+## Run / control
+
+```bash
+# Start with TUI (component dashboard)
+python3 bot_cli.py start --exchange kraken --timeframe 1m
+
+# Open dashboard attached to the ledger; press x to start/stop the engine
+python3 bot_cli.py tui --db data/bot_ledger.sqlite
+
+# Headless
+python3 bot_cli.py start --no-tui --exchange kraken --timeframe 1m --max-bars 20 --interval 2
+```
+
+TUI keys: `q` quit, `x` start/stop engine, `+` top-up, `s` stop, `p` pause/resume. The dashboard shows balance/cash, equity, deposits, realized/unrealized PnL, fees, funding, closed trades, wins/losses/win rate, max drawdown, open positions, recent fills, and component rows for data feed, ingestion, strategy/risk, OMS/execution, ledger, automation, MoE agent, and controls.
+
+CLI controls against a running/ledger DB:
+
+```bash
+python3 bot_cli.py status --db data/bot_ledger.sqlite --json
+python3 bot_cli.py topup --db data/bot_ledger.sqlite --amount 1000 --note "deposit"
+python3 bot_cli.py pause --db data/bot_ledger.sqlite
+python3 bot_cli.py resume --db data/bot_ledger.sqlite
+python3 bot_cli.py stop --db data/bot_ledger.sqlite
+```
+
 ## Simulated bot: CLI/TUI and automated market linkage
 
 The new `bot_engine.py` connects the deterministic pieces end to end:

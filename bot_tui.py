@@ -1,16 +1,83 @@
-"""Curses dashboard for the simulated bot (in-process engine or ledger file)."""
+"""Curses dashboard for the real-data paper bot with component-level status."""
 from __future__ import annotations
 
 import curses
 from decimal import Decimal, InvalidOperation
-import time
-from typing import Any
+import asyncio
+import threading
+from typing import Any, Callable
 
 from bot_ledger import BotLedger
 
 
 def _money(value: float) -> str:
     return f"${value:,.2f}"
+
+
+def _safe_add(stdscr, y: int, x: int, text: str, width: int) -> None:
+    if y < 0 or y >= _height(stdscr):
+        return
+    try:
+        stdscr.addnstr(y, x, text, max(0, width - x))
+    except curses.error:
+        pass
+
+
+def _height(stdscr) -> int:
+    return max(0, stdscr.getmaxyx()[0])
+
+
+def _component_lines(status: dict[str, Any]) -> list[str]:
+    components = status.get("components") or {}
+    if not components:
+        return ["  (engine components unavailable — start the bot with `bot_cli.py start`)"]
+    order = [
+        "data_feed", "ingestion", "strategy_risk", "oms_execution",
+        "ledger", "automation", "moe_agent", "controls",
+    ]
+    lines = [" Components:"]
+    for name in order:
+        component = components.get(name, {})
+        state = component.get("status", "unknown")
+        if name == "moe_agent":
+            detail = (
+                f"mode={component.get('mode')} last={component.get('last_action')} "
+                f"conf={float(component.get('last_confidence') or 0):.2f}"
+            )
+        elif name == "automation":
+            detail = (
+                f"events={len(component.get('last_events') or [])} "
+                f"actions={len(component.get('last_actions') or [])} "
+                f"moe={component.get('last_moe_action')}"
+            )
+        elif name == "oms_execution":
+            detail = f"fills={component.get('fills_total')} last_fill={bool(component.get('last_fill'))}"
+        elif name == "strategy_risk":
+            detail = (
+                f"report={component.get('last_report_status')} "
+                f"reason={component.get('last_report_reason')} "
+                f"equity=${float(component.get('risk_equity_usd') or 0):,.2f}"
+            )
+        elif name == "data_feed":
+            detail = (
+                f"{component.get('exchange')}/{component.get('market')} "
+                f"{component.get('timeframe')} symbols={len(component.get('symbols') or [])}"
+            )
+        elif name == "ingestion":
+            detail = f"new={component.get('new_candles')}"
+        elif name == "ledger":
+            detail = (
+                f"cash=${float(component.get('cash') or 0):,.2f} "
+                f"equity=${float(component.get('equity') or 0):,.2f} "
+                f"positions={component.get('positions')}"
+            )
+        else:
+            detail = (
+                f"{component.get('status')} paused={component.get('paused')} "
+                f"stop={component.get('stop_requested')} bars={component.get('bars_processed')}"
+            )
+        lines.append(f"  {name:<15} {state:<12} {detail}")
+    return lines
 
 
 def _safe_add(stdscr, y: int, x: int, text: str, width: int) -> None:
@@ -34,7 +101,7 @@ def _draw(stdscr, status: dict[str, Any], engine: Any | None, message: str = "")
         paused = bool(status.get("paused"))
         state = "PAUSED" if paused else ("FINISHED" if engine.iterations >= engine.config.bars else "RUNNING")
     else:
-        state = "STOPPED" if status.get("stop_requested") else ("PAUSED" if status.get("paused") else "READY")
+        state = "STOPPED" if status.get("stop_requested") else ("PAUSED" if status.get("paused") else "READY — press x to start")
     positions = status.get("open_positions", [])
     position_lines = [
         f"  {pos['symbol']:<12} {pos['side']:<5} qty={pos['qty']:>10.6f} "
@@ -62,8 +129,9 @@ def _draw(stdscr, status: dict[str, Any], engine: Any | None, message: str = "")
         *position_lines,
         " Recent fills:",
         *fill_lines,
+        *_component_lines(status),
         f" {message}",
-        " Controls: q quit | + topup | s stop | p pause/resume",
+        " Controls: q quit | x start/stop | + topup | s stop | p pause/resume",
     ]
     for index, line in enumerate(lines[: max(0, height - 1)]):
         _safe_add(stdscr, index, 0, line, width)
@@ -86,16 +154,23 @@ def _prompt_amount(stdscr) -> float | None:
     return value if value > 0 else None
 
 
-def run_tui(engine: Any | None = None, db_path: str | None = None) -> None:
-    """Run the dashboard; if engine is None, attach to an existing ledger DB."""
-    if engine is None and db_path is None:
-        raise ValueError("engine or db_path is required")
+def run_tui(
+    engine: Any | None = None,
+    db_path: str | None = None,
+    *,
+    engine_factory: Callable[[], Any] | None = None,
+) -> None:
+    """Run the dashboard; optionally start an engine with `x` when attached to a ledger."""
+    if engine is None and db_path is None and engine_factory is None:
+        raise ValueError("engine, db_path, or engine_factory is required")
 
     def _main(stdscr) -> None:
+        nonlocal engine
         curses.curs_set(0)
         stdscr.timeout(500)
         ledger = None if engine is not None else BotLedger(db_path, starting_balance=0)
-        message = "q quit | + topup | s stop | p pause/resume"
+        engine_thread: threading.Thread | None = None
+        message = "q quit | x start/stop | + topup | s stop | p pause/resume"
         try:
             while True:
                 try:
@@ -109,7 +184,22 @@ def run_tui(engine: Any | None = None, db_path: str | None = None) -> None:
                 key = stdscr.getch()
                 if key in (ord("q"), 27):
                     break
-                if key in (ord("+"), ord("t")):
+                elif key == ord("x"):
+                    if engine is None and engine_factory is not None:
+                        engine = engine_factory()
+
+                        def _target() -> None:
+                            asyncio.run(engine.run(max_bars=None, interval_s=0.2))
+
+                        engine_thread = threading.Thread(target=_target, daemon=True)
+                        engine_thread.start()
+                        message = "Engine started; press x to request a stop."
+                    elif engine is not None:
+                        engine.request_stop()
+                        message = "Stop requested; the engine will exit after the current iteration."
+                    else:
+                        message = "No engine factory configured; cannot start."
+                elif key in (ord("+"), ord("t")):
                     amount = _prompt_amount(stdscr)
                     if amount is None:
                         message = "Top-up cancelled or invalid."

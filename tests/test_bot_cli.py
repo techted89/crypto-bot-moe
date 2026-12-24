@@ -47,6 +47,19 @@ def test_cli_run_status_topup_and_stop(tmp_path):
     assert json.loads(status_after.stdout)["stop_requested"] is True
 
 
+def test_cli_start_headless_stub(tmp_path):
+    result = run_cli(
+        "start", "--db", str(tmp_path / "start.sqlite"),
+        "--runtime-db", str(tmp_path / "start_runtime.sqlite"),
+        "--stub-feed", "--timeframe", "1m", "--max-bars", "10",
+        "--no-tui", "--json",
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["bars_processed"] > 0
+    assert payload["components"]["moe_agent"]["mode"] == "local_deterministic"
+
+
 def test_cli_status_fails_cleanly_without_ledger(tmp_path):
     result = run_cli("status", "--db", str(tmp_path / "missing.sqlite"), "--json")
     assert result.returncode == 2
