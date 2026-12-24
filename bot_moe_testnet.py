@@ -271,6 +271,9 @@ async def run_bot_cycle(stats: StatPacket, router: FreeMoERouter, ledger: PaperL
         return {"status": "blocked", "reason": "spread_exceeds_cap"}
 
     intent = await router.decide_intent(stats)
+    confidence = float(intent.get("confidence", 0.0))
+    if confidence < 0.55:
+        return {"status": "blocked", "reason": "confidence_below_floor", "intent": intent}
     action = intent["action"]
     if action == "HOLD":
         return {"status": "hold", "intent": intent}

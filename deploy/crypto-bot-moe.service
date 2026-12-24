@@ -1,0 +1,22 @@
+[Unit]
+Description=crypto-bot-moe paper/testnet runtime
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/crypto-bot-moe
+ExecStart=/opt/crypto-bot-moe/.venv/bin/python ws_runner.py --mode paper --symbols BTC/USDT --exchanges binance
+Restart=always
+RestartSec=5
+WatchdogSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/crypto-bot-moe/data /opt/crypto-bot-moe/locks
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

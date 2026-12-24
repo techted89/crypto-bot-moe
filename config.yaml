@@ -26,6 +26,18 @@ risk:
   spread_rel_spike: 0.5
   atr_spike_mult: 2.0
   ema_flip_pct: 0.05
+  confidence_floor: 0.55
+  min_hold_bars: 3
+  post_stop_cooldown_bars: 3
+  reversal_confidence: 0.70
+  max_gross_exposure_usd: 50000
+  max_net_exposure_usd: 25000
+  max_concurrent_positions: 3
+  max_daily_loss_usd: 500
+  max_drawdown_pct: 10.0
+  max_consecutive_losses: 5
+  feed_disconnect_seconds: 5.0
+  volatility_target_pct: 1.0
 
 indicators:
   ema_fast: 12
@@ -47,6 +59,11 @@ moe:
   timeout_seconds: 8.0
   cooldown_seconds: 60.0
   temperature: 0.1
+  parallel_workers: 2
+  hedge_delay_ms: 350
+  max_external_concurrency: 4
+  volatility_atr_pct: 2.0
+  calibration_weight_floor: 0.1
 
 ws:
   binance_spot: wss://stream.binance.com:9443/ws

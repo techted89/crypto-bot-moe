@@ -47,6 +47,7 @@ from bot_moe_testnet import (  # noqa: E402
     run_bot_cycle,
 )
 from indicators import IndicatorSnapshot, compute_indicators  # noqa: E402
+from feed_integrity import FeedGuard, FeedStatus, feed_entry_permitted  # noqa: E402
 
 BINANCE_SPOT_WSS = "wss://stream.binance.com:9443/ws"
 BINANCE_FUTURES_WSS = "wss://fstream.binance.com/ws"
@@ -80,6 +81,8 @@ class DepthBook:
     last_ask_depth: list[tuple[float, float]] = field(default_factory=list)
     cvd: float = 0.0  # cumulative volume delta from depth deltas
     last_update: float = 0.0
+    stale_after_s: float = 2.0
+    feed_guard: FeedGuard = field(default_factory=FeedGuard)
 
     def best_bid(self) -> float | None:
         return max(self.bids) if self.bids else None
@@ -87,7 +90,18 @@ class DepthBook:
     def best_ask(self) -> float | None:
         return min(self.asks) if self.asks else None
 
-    def apply_levels(self, bids: list[list[str]], asks: list[list[str]], snapshot: bool = False) -> None:
+    def apply_levels(self, bids: list[list[str]], asks: list[list[str]], snapshot: bool = False,
+                     sequence: int | None = None, event_ts_ms: int | None = None,
+                     now_ms: int | None = None, force_resync: bool = False) -> FeedStatus:
+        """Apply only verified depth, leaving the last known book intact on gaps."""
+        if sequence is not None and event_ts_ms is not None:
+            if force_resync:
+                status = self.feed_guard.resync("book", self.symbol, sequence)
+            else:
+                now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+                status = self.feed_guard.inspect("book", self.symbol, sequence, event_ts_ms, now_ms)
+            if not status.accepted:
+                return status
         if snapshot:
             self.bids = {float(p): float(q) for p, q in bids if float(q) > 0.0}
             self.asks = {float(p): float(q) for p, q in asks if float(q) > 0.0}
@@ -123,8 +137,11 @@ class DepthBook:
             bid_vol = sum(q for p, q in self.last_bid_depth[:5])
             ask_vol = sum(q for p, q in self.last_ask_depth[:5])
             self.cvd += bid_vol - ask_vol
+        return FeedStatus(True)
 
     def stat_packet(self, equity_usd: float = 10_000.0, funding_rate: float = 0.0) -> StatPacket | None:
+        if not feed_entry_permitted(self.last_update, time.monotonic(), self.stale_after_s):
+            return None
         bid = self.best_bid()
         ask = self.best_ask()
         if bid is None or ask is None:
@@ -215,7 +232,9 @@ async def fetch_open_interest(client: httpx.AsyncClient, symbol: str, market: st
     try:
         resp = await client.get(OI_REST_URL.format(pair), timeout=5.0)
         resp.raise_for_status()
-        return float(resp.json().get("openInterest", 0.0)) * float(resp.json().get("symbol", pair))
+        payload = resp.json()
+        # Binance returns base-unit contracts, not quote notional.
+        return float(payload.get("openInterest", 0.0))
     except Exception:
         return 0.0
 
@@ -297,7 +316,12 @@ async def binance_depth(symbol: str, book: DepthBook, queue: asyncio.Queue, mark
             bids = data.get("b", [])
             asks = data.get("a", [])
             # Binance depth5 pushes top levels each message; treat as level replace.
-            book.apply_levels(bids, asks, snapshot=True)
+            status = book.apply_levels(bids, asks, snapshot=True, sequence=data.get("u"), event_ts_ms=data.get("E"), force_resync=False)
+            if status.needs_resync:
+                # Drop this delta; caller must reconnect from a fresh REST snapshot.
+                raise ConnectionError("binance depth sequence gap; REST resync required")
+            if not status.accepted:
+                continue
             await queue.put(("binance", symbol))
 
 
@@ -312,11 +336,16 @@ async def bybit_depth(symbol: str, book: DepthBook, queue: asyncio.Queue, market
             if "orderbook" not in topic:
                 continue
             data = msg.get("data", {})
-            if msg.get("type") == "snapshot":
-                book.apply_levels(data.get("b", []), data.get("a", []), snapshot=True)
-            else:
-                book.apply_levels(data.get("b", []), data.get("a", []), snapshot=False)
-            await queue.put(("bybit", symbol))
+            status = book.apply_levels(
+                data.get("b", []), data.get("a", []),
+                snapshot=msg.get("type") == "snapshot",
+                sequence=data.get("u"), event_ts_ms=msg.get("ts"),
+                force_resync=msg.get("type") == "snapshot",
+            )
+            if status.needs_resync:
+                raise ConnectionError("bybit depth sequence gap; REST resync required")
+            if status.accepted:
+                await queue.put(("bybit", symbol))
 
 
 async def run_live(

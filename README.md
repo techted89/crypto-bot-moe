@@ -23,10 +23,29 @@ crypto-bot/
 ├── market_data.py          # CCXT + pandas market data layer (OHLCV, ticker, OI, funding)
 ├── pandas_indicators.py    # pandas-ta indicator wrapper (pure-Python fallback)
 ├── backtest.py             # vectorized backtest engine + optional vectorbt
-├── config.yaml             # non-secret bot configuration
+├── contracts.py            # strict StatPacketV2 / TradeIntent / deterministic order IDs
+├── oms.py                  # order lifecycle state machine + fill idempotency
+├── risk.py                 # portfolio limits, cooldown/hysteresis, vol targeting
+├── execution_sim.py        # L2 walking, queue/limit fills, funding, margin
+├── instruments.py          # CCXT metadata, tick/lot quantization, universe registry
+├── strategies.py           # pure MTF/mean-reversion/squeeze/funding/pairs/TWAP logic
+├── features.py             # MTF alignment, funding z, OI/basis/OBI/CVD, ADX
+├── validation.py           # purged walk-forward/k-fold and Monte Carlo bootstrap
+├── moe_runtime.py          # hedged, calibrated MoE router with HTTP reuse
+├── observability.py        # JSON logs, metrics, circuit breakers
+├── diagnostics.py          # read-only audit/calibration/overfit reports
+├── moe_sidecar.py          # optional localhost inference sidecar
+├── moe_daemon.py           # persistent localhost MoE router daemon
+├── storage.py              # WAL audit store, packet replay, sealed candidates
+├── feed_integrity.py       # sequence-gap, stale-tick, clock-skew guards
+├── config_runtime.py       # fail-fast Pydantic configuration
+├── runtime_pipeline.py     # strategy→risk→OMS→L2→audit paper pipeline
+├── config.yaml             # non-secret configuration
 ├── data/                   # created at runtime: paper_ledger.sqlite, fake_fund_ledger.sqlite
 ├── locks/                  # create LIVE_TRADING.arm here only for live mode (human-owned)
 ├── config/candidates/      # bot_reconfig_propose writes diffs here for human review
+├── deploy/                 # systemd unit and deployment notes
+├── .github/workflows/      # pinned-dependency CI
 └── README.md
 ```
 
@@ -423,6 +442,38 @@ Replay:
 ```bash
 python3 ws_runner.py --replay data/paper_ledger.sqlite --mode paper
 ```
+
+## Production runtime modules (paper/read-only additions)
+
+These modules are additive and testable. They do not modify the starter `bot_moe_testnet.py` live path or turn on live execution.
+
+```bash
+python -m pip install -r requirements.lock
+python -m pytest -q
+python -m compileall -q *.py
+```
+
+- `config_runtime.py` loads and Pydantic-validates the whole config at startup; unknown keys and secret keys fail fast.
+- `contracts.py` / `oms.py` enforce versioned packets/intents, UTC timestamps, crossed-book rejection, deterministic order IDs, and the full `CREATED → ... → FILLED/REJECTED/CANCELED/EXPIRED` lifecycle with fill-id dedup and immutable ledger copies.
+- `risk.py` provides spread, daily-loss, drawdown, consecutive-loss, gross/net exposure, position-count, leverage, min-hold, stop cooldown, reversal-confidence, feed-freshness and volatility-targeting gates. Correlation helpers cap clustered exposure.
+- `execution_sim.py` walks L2 books, enforces max slippage/partial fills, models limit queue position and trade-through, settles funding only on configured UTC boundaries, and computes mark-vs-last margin/liquidation status.
+- `instruments.py` caches exchange metadata daily, quantizes orders to tick/lot, validates minimum notional/fees/leverage, and ranks/filters the tradable universe.
+- `features.py` and `strategies.py` add closed-higher-timeframe alignment, funding z/basis/OI divergence/OBI/CVD, ADX, regime-gated trend, mean reversion, squeeze breakouts, pairs spread z-scores and seeded TWAP slices.
+- `validation.py` provides purged walk-forward and k-fold splits plus seeded Monte Carlo trade-order bootstrap; use it before accepting a parameter set.
+- `runtime_pipeline.py` wires one completed candle through strategy → strict intent → risk gate → deterministic OMS ID → L2 fill → SQLite audit. It is deliberately paper-only and does not place exchange orders.
+- `moe_runtime.py` adds persistent HTTP clients, hedged high-volatility dispatch, rolling accuracy/Brier weights, timeouts/cooldowns, schema/expiry validation and safe local fallback. `moe_sidecar.py` exposes it on loopback as `/healthz` and `/v1/intent`; `moe_daemon.py` supervises that process, and `diagnostics.py` is read-only for SQLite/calibration/overfit reports.
+- `feed_integrity.py`, `ws_runner.py` depth guards, and `storage.py` add sequence-gap/stale/clock-skew rejection, WAL checks, versioned packet replay, immutable traces, atomic backups with rotation, and hash-sealed candidate diffs.
+- `observability.py` provides redacted JSON logs, Prometheus text metrics and per-endpoint circuit breakers.
+
+Systemd unit: `deploy/crypto-bot-moe.service`. Enable only after reviewing paths, `User`, and paper/testnet mode. Live mode still requires the human-owned arm file and `HUMAN_LIVE_CONFIRM`.
+
+Run the MoE daemon directly with:
+
+```bash
+python moe_daemon.py --host 127.0.0.1 --port 8765
+```
+
+Honest limits of this pass: `runtime_pipeline.py` keeps the OMS in memory (not durable across process restarts), does not implement stop/trail management or leverage liquidation in the pipeline, and the legacy `fake_fund_bot.py`/`backtest.py` remain simulation-only without the new queue/maker model. Use the new modules for new paper/testnet work; port their order logic into `fake_fund_bot.py` before treating fill realism as complete.
 
 ## Safety summary
 
