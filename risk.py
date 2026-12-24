@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -242,6 +243,51 @@ def volatility_target_notional(
     bar_volatility = atr / price
     notional = equity_usd * target_return / bar_volatility
     return min(notional, equity_usd * max_leverage)
+
+
+def sized_quantity(
+    price: float,
+    atr: float,
+    equity_usd: float,
+    spec,
+    *,
+    volatility_target_pct: float = 1.0,
+    max_leverage: float = 2.0,
+) -> float:
+    """Volatility-target size, with a minimum-notional fallback.
+
+    Small accounts can produce a volatility-target quantity below the exchange
+    minimum. Raise the size to the instrument minimum when the account can
+    fund it; otherwise return zero so the pipeline rejects cleanly instead of
+    repeatedly reporting below_min_notional.
+    """
+    if price <= 0 or atr <= 0 or equity_usd <= 0:
+        return 0.0
+    from instruments import InstrumentSpec
+
+    if not isinstance(spec, InstrumentSpec):
+        raise TypeError("spec must be an InstrumentSpec")
+    min_notional = spec.min_notional / spec.contract_size
+    cap = equity_usd * max_leverage
+    if min_notional > cap:
+        return 0.0
+    notional = volatility_target_notional(
+        price, atr, equity_usd,
+        volatility_target_pct=volatility_target_pct,
+        max_leverage=max_leverage,
+    )
+    if notional < min_notional:
+        notional = min_notional
+    quantity = spec.quantize_quantity(notional / price)
+    if spec.quantize_price(price) * quantity * spec.contract_size < spec.min_notional:
+        raw_min = spec.min_notional / (price * spec.contract_size)
+        quantity = math.ceil(raw_min / spec.lot_size) * spec.lot_size
+        quantity = spec.quantize_quantity(quantity)
+    if quantity <= 0:
+        return 0.0
+    if spec.quantize_price(price) * quantity * spec.contract_size < spec.min_notional:
+        return 0.0
+    return quantity
 
 
 def correlation_adjusted_exposure(

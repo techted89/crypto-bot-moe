@@ -13,7 +13,7 @@ from execution_sim import L2Book, BookLevel, walk_l2_book
 from instruments import InstrumentSpec
 from leverage import LiquidationMonitor
 from oms import OrderManagementSystem, OrderStatus
-from risk import PortfolioRiskGate, volatility_target_notional
+from risk import PortfolioRiskGate, sized_quantity
 from storage import RuntimeStore
 from strategies import StrategyContext, build_context, generate_intent
 
@@ -96,10 +96,15 @@ def execute_candles(
     if raw["action"] == "HOLD":
         return PipelineReport("hold", raw["reason"], intent=raw)
     price = latest.close
-    notional = volatility_target_notional(price, latest.atr, risk_gate.equity_usd,
-                                         volatility_target_pct=1.0, max_leverage=risk_gate.config.max_leverage)
-    quantity = spec.quantize_quantity(notional / price)
-    if quantity <= 0 or spec.quantize_price(price) * quantity * spec.contract_size < spec.min_notional:
+    quantity = sized_quantity(
+        price,
+        latest.atr,
+        risk_gate.equity_usd,
+        spec,
+        volatility_target_pct=1.0,
+        max_leverage=risk_gate.config.max_leverage,
+    )
+    if quantity <= 0:
         return PipelineReport("rejected", "below_min_notional", intent=raw)
     # Convert the strategy output to the strict contract before risk can inspect it.
     payload = {

@@ -5,7 +5,8 @@ from datetime import UTC, datetime
 import pytest
 
 from contracts import TradeIntent
-from risk import PortfolioRiskGate, RiskConfig, correlation_adjusted_exposure, volatility_target_notional
+from instruments import InstrumentSpec
+from risk import PortfolioRiskGate, RiskConfig, correlation_adjusted_exposure, sized_quantity, volatility_target_notional
 
 
 def intent(symbol="BTC/USDT", action="BUY", confidence=0.8, quantity=None, strategy="s1", candle=None):
@@ -62,6 +63,18 @@ def test_max_concurrent_and_lev_leverage_are_enforced():
     risk_gate.register_position("B", "BUY", 0, 4_000)
     assert risk_gate.check_intent(intent("C"), price=100, notional_usd=1_000, spread_bps=2, bar_index=1).allowed
     assert risk_gate.check_intent(intent("C"), price=100, notional_usd=4_000, spread_bps=2, bar_index=1).reason == "max_gross_exposure"
+
+
+def test_sized_quantity_raises_to_min_notional_for_small_account():
+    spec = InstrumentSpec(symbol="BTC/USDT", tick_size=1.0, lot_size=0.0001, min_notional=5.0)
+    quantity = sized_quantity(price=100_000.0, atr=20_000.0, equity_usd=50.0, spec=spec)
+    assert quantity > 0
+    assert 100_000.0 * quantity >= 5.0
+
+
+def test_sized_quantity_returns_zero_when_minimum_is_unfunded():
+    spec = InstrumentSpec(symbol="BTC/USDT", tick_size=1.0, lot_size=0.0001, min_notional=5.0)
+    assert sized_quantity(price=100_000.0, atr=20_000.0, equity_usd=1.0, spec=spec) == 0.0
 
 
 def test_volatility_sizing_caps_at_leverage_and_rejects_zero_vol():
