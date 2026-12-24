@@ -70,6 +70,19 @@ def test_funding_crowding_fade_and_insufficient_history_are_deterministic():
     assert generate_intent(thin_context)["action"] == "HOLD"
 
 
+def test_ema_cross_fires_without_hysteresis_in_quiet_markets():
+    context = StrategyContext(
+        symbol="BTC/USDT", timeframe="1m", candle_ts=None,
+        close=[100.0] * 30, high=[100.1] * 30, low=[99.9] * 30,
+        volume=[100.0] * 30, ema_fast=100.0005, ema_slow=100.0,
+        adx=0, htf_adx=0, htf_slope=0, bb_upper=110.0, bb_lower=90.0,
+        vwap=100.0, atr=0.01, spread_bps=1.0,
+    )
+    intent = generate_intent(context)
+    assert intent["action"] == "BUY"
+    assert intent["reason"] == "ema_cross"
+
+
 def test_pairs_spread_zscore_and_twap_quantity_sum():
     b = [0.001] * 60
     a = [0.002] * 59 + [0.10]

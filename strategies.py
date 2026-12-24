@@ -196,10 +196,11 @@ def generate_intent(context: StrategyContext) -> dict[str, Any]:
     if context.oi_divergence.startswith("weak_") and candle_down and close < context.prior_low:
         return _stable_intent(context, "HOLD", 0.0, "oi_divergence_fakeout")
 
-    # Flat fallback with a strict EMA-cross hysteresis threshold.
-    if context.ema_fast > context.ema_slow * 1.001:
+    # Flat fallback: trade the EMA state once it is non-flat. The small hysteresis
+    # used to suppress valid cross signals in quiet markets and left the bot holding.
+    if context.ema_fast > context.ema_slow:
         return _stable_intent(context, "BUY", 0.6, "ema_cross")
-    if context.ema_fast < context.ema_slow * 0.999:
+    if context.ema_fast < context.ema_slow:
         return _stable_intent(context, "SELL", 0.6, "ema_cross")
     return _stable_intent(context, "HOLD", 0.0, "no_setup")
 
