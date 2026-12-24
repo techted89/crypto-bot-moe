@@ -1,0 +1,61 @@
+# crypto-bot-moe configuration (non-secret parameters)
+# Secrets (API keys, HUMAN_LIVE_CONFIRM) must be set via environment variables,
+# never committed here.
+
+bot:
+  mode: paper                      # paper | testnet | live
+  symbols: [BTC/USDT, ETH/USDT]
+  exchanges: [binance, bybit]
+  market: futures                  # spot | futures
+  db_path: data/fake_fund_ledger.sqlite
+  duration_seconds: 0              # 0 = run until interrupted
+
+fund:
+  name: FUND
+  value_usd: 1.0                   # peg: USD per fund coin
+  starting_fund: 10000.0
+  slippage_bps: 2.0                # base slippage, depth-scaled at runtime
+  funding_interval_seconds: 28800  # 8h default
+
+risk:
+  max_spread_bps: 25.0
+  daily_loss_factor: 4.0           # daily cap = equity * risk% * factor
+  risk_per_trade_pct: 0.5
+  max_leverage: 2.0
+  decision_cooldown_seconds: 30.0
+  spread_rel_spike: 0.5
+  atr_spike_mult: 2.0
+  ema_flip_pct: 0.05
+
+indicators:
+  ema_fast: 12
+  ema_slow: 26
+  ema_medium: 50
+  ema_trend: 200
+  rsi_period: 14
+  macd_fast: 12
+  macd_slow: 26
+  macd_signal: 9
+  bb_period: 20
+  bb_std: 2.0
+  stoch_period: 14
+  atr_period: 14
+  regime_atr_pct_threshold: 2.0
+
+moe:
+  provider_order: [nim_lightning, openrouter_free_router, openrouter_glm, opencode_flash]
+  timeout_seconds: 8.0
+  cooldown_seconds: 60.0
+  temperature: 0.1
+
+ws:
+  binance_spot: wss://stream.binance.com:9443/ws
+  binance_futures: wss://fstream.binance.com/ws
+  bybit_spot: wss://stream.bybit.com/v5/public/spot
+  bybit_futures: wss://stream.bybit.com/v5/public/linear
+
+rest:
+  binance_funding: https://fapi.binance.com/fapi/v1/premiumIndex
+  binance_oi: https://fapi.binance.com/fapi/v1/openInterest
+  fear_greed: https://api.alternative.me/fng/
+  coingecko_price: https://api.coingecko.com/api/v3/simple/price

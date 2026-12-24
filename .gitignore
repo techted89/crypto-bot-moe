@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Runtime data (generated)
+data/*.sqlite
+data/*.sqlite-journal
+data/*.sqlite-wal
+data/*.sqlite-shm
+
+# Live trading arm file (human-owned only, never committed)
+locks/LIVE_TRADING.arm
+
+# Environment / secrets
+.env
+.env.*
+*.env
+*.key
+*.pem
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+*.swp
+
+# Hermes plugin cache (if any)
+.hermes/
